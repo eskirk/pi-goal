@@ -27,13 +27,31 @@ test("create_goal uses upsert semantics for explicitly requested goals", () => {
 	assert.doesNotMatch(indexSource, /This thread already has a goal/);
 });
 
+test("auto mode persists an explicit decision policy and keeps user boundaries", () => {
+	assert.match(indexSource, /autoMode: \{/);
+	assert.match(indexSource, /AUTO MODE IS ON/);
+	assert.match(indexSource, /Do not merge a PR belonging to the user/);
+	assert.match(indexSource, /Do not post to Slack or post GitHub comments/);
+	assert.match(indexSource, /Live databases are read-only/);
+	assert.match(indexSource, /Treat repository\/workflow requests for the user's approval/);
+});
+
+test("block_goal is a non-completion terminal state with a resume path", () => {
+	assert.match(indexSource, /name: "block_goal"/);
+	assert.match(indexSource, /blockGoalState\(goal, reason\)/);
+	assert.match(indexSource, /The active goal has been marked blocked and automatic continuation has stopped/);
+	assert.match(indexSource, /goal\.status !== "active" \|\| ctx\.hasPendingMessages\(\)/);
+});
+
 test("update_goal remains completion-only in schema and guidance", () => {
 	assert.match(indexSource, /name: "update_goal"/);
 	assert.match(indexSource, /enum: \["complete"\]/);
-	assert.match(indexSource, /Do not use update_goal to pause, resume, abandon, or budget-limit a goal/);
+	assert.match(indexSource, /Do not use update_goal to pause, resume, block, abandon, or budget-limit a goal/);
 });
 
 test("README documents the model-set goal and completion accounting contracts", () => {
 	assert.match(readme, /`create_goal` tool: model can set or replace the current goal only when explicitly requested/);
-	assert.match(readme, /The final turn is still accounted even when the model completes the goal mid-turn/);
+	assert.match(readme, /The final turn is still accounted even when the model completes or blocks the goal mid-turn/);
+	assert.match(readme, /auto mode/);
+	assert.match(readme, /blocked/);
 });

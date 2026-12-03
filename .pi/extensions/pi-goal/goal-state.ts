@@ -1,4 +1,4 @@
-export type GoalStatus = "active" | "paused" | "budget_limited" | "complete";
+export type GoalStatus = "active" | "paused" | "blocked" | "budget_limited" | "complete";
 
 export type GoalState = {
 	version: 1;
@@ -6,13 +6,15 @@ export type GoalState = {
 	objective: string;
 	status: GoalStatus;
 	tokenBudget: number | null;
+	autoMode?: boolean;
+	blockedReason?: string;
 	tokensUsed: number;
 	timeUsedSeconds: number;
 	createdAt: number;
 	updatedAt: number;
 };
 
-export type GoalEventKind = "active" | "continuation" | "paused" | "resumed" | "cleared" | "budget_limited" | "complete";
+export type GoalEventKind = "active" | "continuation" | "paused" | "resumed" | "blocked" | "cleared" | "budget_limited" | "complete";
 
 export function parseTokenBudget(input: string): { objective: string; tokenBudget: number | null; error?: string } {
 	const match = input.match(/(?:^|\s)--tokens(?:=|\s+)(\S+\s*[kKmM]?)(?:\s|$)/);
@@ -29,6 +31,12 @@ export function parseTokenBudget(input: string): { objective: string; tokenBudge
 	const tokenBudget = Math.round(value * multiplier);
 	const objective = (input.slice(0, match.index) + " " + input.slice((match.index ?? 0) + match[0].length)).trim();
 	return { objective, tokenBudget };
+}
+
+export function parseGoalOptions(input: string): { objective: string; tokenBudget: number | null; autoMode: boolean; error?: string } {
+	const autoMode = /(?:^|\s)--auto(?=\s|$)/.test(input);
+	const withoutAutoMode = input.replace(/(^|\s)--auto(?=\s|$)/g, "$1");
+	return { ...parseTokenBudget(withoutAutoMode), autoMode };
 }
 
 export function normalizeTokenBudget(value: unknown): { tokenBudget: number | null; error?: string } {
@@ -58,8 +66,9 @@ export function formatElapsed(seconds: number): string {
 export function statusLine(state: GoalState | null): string | undefined {
 	if (!state) return undefined;
 	const budget = state.tokenBudget ? ` (${formatTokens(state.tokensUsed)} / ${formatTokens(state.tokenBudget)})` : ` (${formatElapsed(state.timeUsedSeconds)})`;
-	if (state.status === "active") return `Pursuing goal${budget}`;
+	if (state.status === "active") return `Pursuing goal${budget}${state.autoMode ? " · auto" : ""}`;
 	if (state.status === "paused") return "Goal paused (/goal resume)";
+	if (state.status === "blocked") return "Goal blocked (/goal resume)";
 	if (state.status === "budget_limited") return state.tokenBudget ? `Goal unmet${budget}` : "Goal abandoned";
 	return `Goal achieved${budget}`;
 }
@@ -80,6 +89,7 @@ export function goalEventStatus(kind: GoalEventKind): string {
 		continuation: "continuing",
 		paused: "paused",
 		resumed: "resumed",
+		blocked: "blocked",
 		cleared: "cleared",
 		budget_limited: "budget reached",
 		complete: "achieved",
@@ -87,18 +97,39 @@ export function goalEventStatus(kind: GoalEventKind): string {
 	return labels[kind];
 }
 
-export function createGoalState(objective: string, tokenBudget: number | null, now = Date.now(), random = Math.random()): GoalState {
+export function createGoalState(
+	objective: string,
+	tokenBudget: number | null,
+	now = Date.now(),
+	random = Math.random(),
+	autoMode = false,
+): GoalState {
 	return {
 		version: 1,
 		id: `${now}-${random.toString(16).slice(2)}`,
 		objective,
 		status: "active",
 		tokenBudget,
+		autoMode,
 		tokensUsed: 0,
 		timeUsedSeconds: 0,
 		createdAt: now,
 		updatedAt: now,
 	};
+}
+
+export function setGoalAutoMode(state: GoalState, autoMode: boolean, now = Date.now()): GoalState {
+	return { ...state, autoMode, updatedAt: now };
+}
+
+export function blockGoalState(state: GoalState, reason: string, now = Date.now()): GoalState {
+	return { ...state, status: "blocked", blockedReason: reason.trim(), updatedAt: now };
+}
+
+export function resumeGoalState(state: GoalState, now = Date.now()): GoalState {
+	const next = { ...state, status: "active" as const, updatedAt: now };
+	delete next.blockedReason;
+	return next;
 }
 
 export function accountGoalTurn(state: GoalState, tokenDelta: number, elapsedSeconds: number, now = Date.now()): GoalState {

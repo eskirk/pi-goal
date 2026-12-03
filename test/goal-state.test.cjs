@@ -5,13 +5,17 @@ const { createJiti } = require("jiti");
 const jiti = createJiti(__filename);
 const {
 	accountGoalTurn,
+	blockGoalState,
 	createGoalState,
 	formatElapsed,
 	formatTokens,
 	goalEventStatus,
 	goalUsage,
 	normalizeTokenBudget,
+	parseGoalOptions,
 	parseTokenBudget,
+	resumeGoalState,
+	setGoalAutoMode,
 	statusLine,
 	truncateObjective,
 } = jiti("../.pi/extensions/pi-goal/goal-state.ts");
@@ -59,6 +63,24 @@ test("parseTokenBudget reports invalid explicit token flag values", () => {
 	});
 });
 
+test("parseGoalOptions extracts --auto while preserving token budget parsing", () => {
+	assert.deepEqual(parseGoalOptions("--auto --tokens 50k finish migration"), {
+		objective: "finish migration",
+		tokenBudget: 50_000,
+		autoMode: true,
+	});
+	assert.deepEqual(parseGoalOptions("finish migration --auto"), {
+		objective: "finish migration",
+		tokenBudget: null,
+		autoMode: true,
+	});
+	assert.deepEqual(parseGoalOptions("finish migration"), {
+		objective: "finish migration",
+		tokenBudget: null,
+		autoMode: false,
+	});
+});
+
 test("normalizeTokenBudget accepts absent and positive numeric values", () => {
 	assert.deepEqual(normalizeTokenBudget(undefined), { tokenBudget: null });
 	assert.deepEqual(normalizeTokenBudget(null), { tokenBudget: null });
@@ -96,6 +118,8 @@ test("statusLine covers all lifecycle states", () => {
 	assert.equal(statusLine(null), undefined);
 	assert.equal(statusLine({ status: "active", tokenBudget: 1000, tokensUsed: 500, timeUsedSeconds: 10 }), "Pursuing goal (500 / 1K)");
 	assert.equal(statusLine({ status: "paused", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 10 }), "Goal paused (/goal resume)");
+	assert.equal(statusLine({ status: "blocked", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 10 }), "Goal blocked (/goal resume)");
+	assert.equal(statusLine({ status: "active", autoMode: true, tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 10 }), "Pursuing goal (10s) · auto");
 	assert.equal(statusLine({ status: "budget_limited", tokenBudget: 1000, tokensUsed: 1000, timeUsedSeconds: 10 }), "Goal unmet (1K / 1K)");
 	assert.equal(statusLine({ status: "budget_limited", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 10 }), "Goal abandoned");
 	assert.equal(statusLine({ status: "complete", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 61 }), "Goal achieved (1m)");
@@ -115,6 +139,7 @@ test("goalEventStatus maps event kinds to display labels", () => {
 	assert.equal(goalEventStatus("active"), "active");
 	assert.equal(goalEventStatus("continuation"), "continuing");
 	assert.equal(goalEventStatus("budget_limited"), "budget reached");
+	assert.equal(goalEventStatus("blocked"), "blocked");
 	assert.equal(goalEventStatus("complete"), "achieved");
 });
 
@@ -125,11 +150,27 @@ test("createGoalState creates a deterministic active goal when time and random a
 		objective: "ship it",
 		status: "active",
 		tokenBudget: 123,
+		autoMode: false,
 		tokensUsed: 0,
 		timeUsedSeconds: 0,
 		createdAt: 42,
 		updatedAt: 42,
 	});
+});
+
+test("auto mode and blocked goals are durable state transitions", () => {
+	const goal = createGoalState("ship it", null, 42, 0.5, true);
+	assert.equal(goal.autoMode, true);
+	assert.deepEqual(blockGoalState(goal, "Needs a forbidden action", 50), {
+		...goal,
+		status: "blocked",
+		blockedReason: "Needs a forbidden action",
+		updatedAt: 50,
+	});
+	const resumed = resumeGoalState(blockGoalState(goal, "Needs a forbidden action", 50), 60);
+	assert.equal(resumed.status, "active");
+	assert.equal(resumed.blockedReason, undefined);
+	assert.equal(setGoalAutoMode(goal, false, 70).autoMode, false);
 });
 
 test("accountGoalTurn adds usage and marks active budgeted goals budget-limited", () => {
@@ -142,6 +183,8 @@ test("accountGoalTurn adds usage and marks active budgeted goals budget-limited"
 		status: "active",
 	});
 	assert.equal(accountGoalTurn(goal, 100, 5, 50).status, "budget_limited");
+	assert.equal(accountGoalTurn(blockGoalState(goal, "no allowed path"), 10, 1, 51).status, "blocked");
+	assert.equal(accountGoalTurn({ ...goal, status: "paused" }, 10, 1, 51).status, "paused");
 });
 
 test("accountGoalTurn preserves complete status while charging final turn usage", () => {
